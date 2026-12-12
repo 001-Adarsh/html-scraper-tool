@@ -21,6 +21,7 @@ Rules:
 
 import base64
 import datetime
+import gc
 import hashlib
 import io
 import json
@@ -285,23 +286,6 @@ def process_single_image_url(url: str, base_url: str = "http://localhost:8080") 
 
     is_imimg = is_imimg_domain(clean_url)
 
-    accounts, _ = _load_imagekit_accounts()
-    if is_imimg and not accounts:
-        return {
-            "original_url": clean_url,
-            "processed_url": clean_url,
-            "success": True,
-            "classification": "cors_restricted_or_imimg",
-            "tool_used": "passthrough_no_imagekit",
-            "has_cors_header": False,
-            "is_imimg": True,
-            "resized": False,
-            "canvas_padded": False,
-            "orig_dimensions": [],
-            "new_dimensions": [],
-            "quality": 100,
-        }
-
     try:
         resp = _HTTP_SESSION.get(clean_url, headers=REQUEST_HEADERS, timeout=15, allow_redirects=True)
         if resp.status_code != 200:
@@ -346,13 +330,10 @@ def process_single_image_url(url: str, base_url: str = "http://localhost:8080") 
                 )
                 processed_url = ik_url
                 tool_used = "bulk_image_resizer+url_to_non_cors_converter" if res["resized"] else "url_to_non_cors_converter"
-            elif res["resized"]:
-                # Fallback when ImageKit key is not configured: serve resized image from /resized/
-                processed_url = _save_resized_local(res, clean_url, base_url)
-                tool_used = "bulk_image_resizer_local_fallback"
             else:
-                processed_url = clean_url
-                tool_used = "passthrough_no_imagekit"
+                # Fallback when ImageKit key is not configured: serve resized/non-CORS image from /resized/
+                processed_url = _save_resized_local(res, clean_url, base_url)
+                tool_used = "bulk_image_resizer+cors_proxy" if res["resized"] else "cors_proxy_local_fallback"
             result = {
                 "original_url": clean_url,
                 "processed_url": processed_url,
@@ -416,8 +397,9 @@ def process_product_image_urls(products: list, base_url: str = "http://localhost
 
     results_by_url = {}
     if unique_urls:
-        max_w = max(1, int(os.environ.get("IMAGE_WORKERS", 3)))
+        max_w = max(1, int(os.environ.get("IMAGE_WORKERS", 2)))
         workers = min(max_w, len(unique_urls))
+        done_count = 0
         with ThreadPoolExecutor(max_workers=workers) as pool:
             future_map = {pool.submit(process_single_image_url, u, base_url): u for u in unique_urls}
             for fut in as_completed(future_map):
@@ -432,6 +414,10 @@ def process_product_image_urls(products: list, base_url: str = "http://localhost
                         "classification": "error",
                         "error": str(exc),
                     }
+                done_count += 1
+                if done_count % 25 == 0:
+                    gc.collect()
+        gc.collect()
 
     # Replace URLs in Columns B, C, D, E only after successful processing
     for p in updated:

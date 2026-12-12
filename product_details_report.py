@@ -101,7 +101,15 @@ class UniversalProductGroupAuditor:
 
     def discover_groups(self):
         print(f"[*] Discovering product groups for: {self.target_url}")
-        base_url = self.target_url if self.target_url.endswith('/') else self.target_url + '/'
+        parsed_target = urlparse(self.target_url)
+        if parsed_target.path and not parsed_target.path.endswith('/'):
+            last_seg = parsed_target.path.rsplit('/', 1)[-1]
+            if '.' in last_seg:
+                base_url = self.target_url.rsplit('/', 1)[0] + '/'
+            else:
+                base_url = self.target_url + '/'
+        else:
+            base_url = self.target_url if self.target_url.endswith('/') else self.target_url + '/'
 
         # If user directly passed a single group URL
         if self.target_url.endswith('.html') and not any(k in self.target_url for k in ['products', 'solutions', 'profile']):

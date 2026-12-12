@@ -71,23 +71,6 @@ REQUEST_HEADERS = {
 
 def is_imimg_domain(url: str) -> bool:
     """Return True if the URL belongs to imimg.com or any subdomain of imimg.com."""
-    accounts, _ = _load_imagekit_accounts()
-    if is_imimg and not accounts:
-        return {
-            "original_url": clean_url,
-            "processed_url": clean_url,
-            "success": True,
-            "classification": "cors_restricted_or_imimg",
-            "tool_used": "passthrough_no_imagekit",
-            "has_cors_header": False,
-            "is_imimg": True,
-            "resized": False,
-            "canvas_padded": False,
-            "orig_dimensions": [],
-            "new_dimensions": [],
-            "quality": 100,
-        }
-
     try:
         host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
         return host == "imimg.com" or host.endswith(".imimg.com")
@@ -161,24 +144,7 @@ def _upload_to_imagekit(img_bytes: bytes, filename: str, source_url: str = None)
                 "tags": "auto_delete_15d,product_details_report",
             }
             for attempt in range(3):
-                accounts, _ = _load_imagekit_accounts()
-    if is_imimg and not accounts:
-        return {
-            "original_url": clean_url,
-            "processed_url": clean_url,
-            "success": True,
-            "classification": "cors_restricted_or_imimg",
-            "tool_used": "passthrough_no_imagekit",
-            "has_cors_header": False,
-            "is_imimg": True,
-            "resized": False,
-            "canvas_padded": False,
-            "orig_dimensions": [],
-            "new_dimensions": [],
-            "quality": 100,
-        }
-
-    try:
+                try:
                     with _IMAGEKIT_SEMAPHORE:
                         resp = _HTTP_SESSION.post(
                             "https://upload.imagekit.io/api/v1/files/upload",
@@ -456,24 +422,7 @@ def process_product_image_urls(products: list, base_url: str = "http://localhost
             future_map = {pool.submit(process_single_image_url, u, base_url): u for u in unique_urls}
             for fut in as_completed(future_map):
                 orig_u = future_map[fut]
-                accounts, _ = _load_imagekit_accounts()
-    if is_imimg and not accounts:
-        return {
-            "original_url": clean_url,
-            "processed_url": clean_url,
-            "success": True,
-            "classification": "cors_restricted_or_imimg",
-            "tool_used": "passthrough_no_imagekit",
-            "has_cors_header": False,
-            "is_imimg": True,
-            "resized": False,
-            "canvas_padded": False,
-            "orig_dimensions": [],
-            "new_dimensions": [],
-            "quality": 100,
-        }
-
-    try:
+                try:
                     results_by_url[orig_u] = fut.result()
                 except Exception as exc:
                     results_by_url[orig_u] = {

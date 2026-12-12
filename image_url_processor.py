@@ -71,6 +71,23 @@ REQUEST_HEADERS = {
 
 def is_imimg_domain(url: str) -> bool:
     """Return True if the URL belongs to imimg.com or any subdomain of imimg.com."""
+    accounts, _ = _load_imagekit_accounts()
+    if is_imimg and not accounts:
+        return {
+            "original_url": clean_url,
+            "processed_url": clean_url,
+            "success": True,
+            "classification": "cors_restricted_or_imimg",
+            "tool_used": "passthrough_no_imagekit",
+            "has_cors_header": False,
+            "is_imimg": True,
+            "resized": False,
+            "canvas_padded": False,
+            "orig_dimensions": [],
+            "new_dimensions": [],
+            "quality": 100,
+        }
+
     try:
         host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
         return host == "imimg.com" or host.endswith(".imimg.com")
@@ -144,7 +161,24 @@ def _upload_to_imagekit(img_bytes: bytes, filename: str, source_url: str = None)
                 "tags": "auto_delete_15d,product_details_report",
             }
             for attempt in range(3):
-                try:
+                accounts, _ = _load_imagekit_accounts()
+    if is_imimg and not accounts:
+        return {
+            "original_url": clean_url,
+            "processed_url": clean_url,
+            "success": True,
+            "classification": "cors_restricted_or_imimg",
+            "tool_used": "passthrough_no_imagekit",
+            "has_cors_header": False,
+            "is_imimg": True,
+            "resized": False,
+            "canvas_padded": False,
+            "orig_dimensions": [],
+            "new_dimensions": [],
+            "quality": 100,
+        }
+
+    try:
                     with _IMAGEKIT_SEMAPHORE:
                         resp = _HTTP_SESSION.post(
                             "https://upload.imagekit.io/api/v1/files/upload",
@@ -285,6 +319,23 @@ def process_single_image_url(url: str, base_url: str = "http://localhost:8080") 
 
     is_imimg = is_imimg_domain(clean_url)
 
+    accounts, _ = _load_imagekit_accounts()
+    if is_imimg and not accounts:
+        return {
+            "original_url": clean_url,
+            "processed_url": clean_url,
+            "success": True,
+            "classification": "cors_restricted_or_imimg",
+            "tool_used": "passthrough_no_imagekit",
+            "has_cors_header": False,
+            "is_imimg": True,
+            "resized": False,
+            "canvas_padded": False,
+            "orig_dimensions": [],
+            "new_dimensions": [],
+            "quality": 100,
+        }
+
     try:
         resp = _HTTP_SESSION.get(clean_url, headers=REQUEST_HEADERS, timeout=15, allow_redirects=True)
         if resp.status_code != 200:
@@ -399,12 +450,30 @@ def process_product_image_urls(products: list, base_url: str = "http://localhost
 
     results_by_url = {}
     if unique_urls:
-        workers = min(20, len(unique_urls))
+        max_w = max(1, int(os.environ.get("IMAGE_WORKERS", 3)))
+        workers = min(max_w, len(unique_urls))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             future_map = {pool.submit(process_single_image_url, u, base_url): u for u in unique_urls}
             for fut in as_completed(future_map):
                 orig_u = future_map[fut]
-                try:
+                accounts, _ = _load_imagekit_accounts()
+    if is_imimg and not accounts:
+        return {
+            "original_url": clean_url,
+            "processed_url": clean_url,
+            "success": True,
+            "classification": "cors_restricted_or_imimg",
+            "tool_used": "passthrough_no_imagekit",
+            "has_cors_header": False,
+            "is_imimg": True,
+            "resized": False,
+            "canvas_padded": False,
+            "orig_dimensions": [],
+            "new_dimensions": [],
+            "quality": 100,
+        }
+
+    try:
                     results_by_url[orig_u] = fut.result()
                 except Exception as exc:
                     results_by_url[orig_u] = {

@@ -438,3 +438,108 @@ def process_product_image_urls(products: list, base_url: str = "http://localhost
         "details": details,
     }
     return updated, summary
+
+
+def clear_resized_dir() -> dict:
+    """Delete all cached/resized image files from RESIZED_DIR and clear URL result cache."""
+    deleted = 0
+    errors = 0
+    if os.path.exists(RESIZED_DIR):
+        for fname in os.listdir(RESIZED_DIR):
+            if fname == ".gitkeep":
+                continue
+            fpath = os.path.join(RESIZED_DIR, fname)
+            if os.path.isfile(fpath):
+                try:
+                    os.remove(fpath)
+                    deleted += 1
+                except Exception:
+                    errors += 1
+    _URL_RESULT_CACHE.clear()
+    return {"status": "success", "deleted_files": deleted, "errors": errors, "resized_dir": RESIZED_DIR}
+
+
+def run_imagekit_15d_cleanup(retention_days: int = 15) -> dict:
+    """Delete /expiring_15d/YYYY-MM-DD folders older than retention_days via ImageKit Delete Folder API."""
+    accounts, prefix = _load_imagekit_accounts()
+    if not accounts:
+        return {"status": "skipped", "reason": "No ImageKit private key configured", "deleted_folders": []}
+
+    clean_prefix = "/" + prefix.strip("/")
+    cutoff_date = datetime.date.today() - datetime.timedelta(days=retention_days)
+    deleted_folders = []
+    checked_folders = 0
+
+    for acc in accounts:
+        pk = (acc.get("private_key") or "").strip()
+        if not pk:
+            continue
+        try:
+            list_resp = _HTTP_SESSION.get(
+                "https://api.imagekit.io/v1/files",
+                auth=(pk, ""),
+                params={"type": "folder", "path": clean_prefix, "limit": 100},
+                timeout=20,
+            )
+            if list_resp.status_code != 200:
+                continue
+            items = list_resp.json() or []
+            for item in items:
+                if not isinstance(item, dict) or item.get("type") != "folder":
+                    continue
+                fname = (item.get("name") or "").strip()
+                fpath = item.get("folderPath") or f"{clean_prefix}/{fname}"
+                try:
+                    fdate = datetime.date.fromisoformat(fname[:10])
+                except ValueError:
+                    continue
+                checked_folders += 1
+                if fdate <= cutoff_date:
+                    del_resp = _HTTP_SESSION.delete(
+                        "https://api.imagekit.io/v1/folder/",
+                        auth=(pk, ""),
+                        json={"folderPath": fpath},
+                        timeout=20,
+                    )
+                    if del_resp.status_code in (200, 204, 404):
+                        deleted_folders.append(fpath)
+        except Exception as exc:
+            print(f"[!] ImageKit 15d cleanup warning: {exc}")
+
+    return {
+        "status": "success",
+        "retention_days": retention_days,
+        "checked_folders": checked_folders,
+        "deleted_count": len(deleted_folders),
+        "deleted_folders": deleted_folders,
+        "checked_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def start_cleanup_schedulers():
+    """Start hourly background threads for ImageKit 15-day folder auto-delete and local RESIZED_DIR pruning."""
+    def _loop():
+        time.sleep(15)
+        while True:
+            try:
+                res = run_imagekit_15d_cleanup(15)
+                if res.get("deleted_count"):
+                    print(f"[+] ImageKit 15-day auto-delete purged: {res['deleted_folders']}")
+            except Exception as e:
+                print(f"[!] ImageKit cleanup scheduler error: {e}")
+
+            try:
+                cutoff = time.time() - (2 * 3600)
+                if os.path.exists(RESIZED_DIR):
+                    for fname in os.listdir(RESIZED_DIR):
+                        if fname == ".gitkeep":
+                            continue
+                        fpath = os.path.join(RESIZED_DIR, fname)
+                        if os.path.isfile(fpath) and os.path.getmtime(fpath) < cutoff:
+                            os.remove(fpath)
+            except Exception:
+                pass
+
+            time.sleep(3600)
+
+    threading.Thread(target=_loop, daemon=True).start()

@@ -25,7 +25,13 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
-from image_url_processor import process_product_image_urls, RESIZED_DIR
+from image_url_processor import (
+    process_product_image_urls,
+    RESIZED_DIR,
+    clear_resized_dir,
+    run_imagekit_15d_cleanup,
+    start_cleanup_schedulers,
+)
 
 # Add unblur-app directory (if present) or current directory to sys.path for dynamic modules
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -931,6 +937,22 @@ class AuditServerHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(csv_bytes)
 
+        elif path == "/api/resized/cleanup":
+            res = clear_resized_dir()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.set_zero_cache_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps(res).encode("utf-8"))
+
+        elif path == "/api/imagekit/cleanup":
+            res = run_imagekit_15d_cleanup(15)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.set_zero_cache_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps(res).encode("utf-8"))
+
         elif path.startswith("/resized/"):
             fname = os.path.basename(urllib.parse.unquote(path[len("/resized/"):]))
             fpath = os.path.join(RESIZED_DIR, fname)
@@ -1453,6 +1475,7 @@ class AuditServerHandler(BaseHTTPRequestHandler):
         return buf.getvalue().encode("utf-8-sig")
 
 def run_server(port=8080):
+    start_cleanup_schedulers()
     server_address = ('0.0.0.0', port)
     httpd = ThreadingHTTPServer(server_address, AuditServerHandler)
     print(f"[*] Advanced Product Details Server running at http://localhost:{port}/")

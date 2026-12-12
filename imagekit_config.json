@@ -1,0 +1,7 @@
+{
+  "private_key": "",
+  "url_endpoint": "https://ik.imagekit.io/Adarsh143",
+  "folder_prefix": "/expiring_15d",
+  "retention_days": 15,
+  "auto_delete_enabled": true
+}

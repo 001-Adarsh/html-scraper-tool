@@ -961,10 +961,16 @@ class AuditServerHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.set_zero_cache_headers()
             self.end_headers()
+            proxy_active = bool(
+                os.environ.get("PROXY_URL")
+                or os.environ.get("HTTPS_PROXY")
+                or os.environ.get("HTTP_PROXY")
+            )
             self.wfile.write(json.dumps({
                 "status": "healthy",
                 "service": "product-details-report-tool",
                 "version": "2.0.0",
+                "proxy_configured": proxy_active,
                 "timestamp": int(time.time())
             }).encode("utf-8"))
 

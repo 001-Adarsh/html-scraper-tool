@@ -62,6 +62,15 @@ class UniversalProductGroupAuditor:
             'Accept-Language': 'en-US,en;q=0.9',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
         })
+        proxy_url = (
+            os.environ.get("PROXY_URL")
+            or os.environ.get("HTTPS_PROXY")
+            or os.environ.get("HTTP_PROXY")
+            or ""
+        ).strip()
+        if proxy_url:
+            self.session.proxies.update({"http": proxy_url, "https": proxy_url})
+        self.proxy_configured = bool(proxy_url)
         self.company_name = "Catalogue"
         self.groups = {}
         self.products = []
@@ -126,9 +135,13 @@ class UniversalProductGroupAuditor:
             final_url_lower = (r_home.url or "").lower()
             head_lower = (r_home.text or "")[:2500].lower()
             if r_home.status_code in (401, 403, 429, 503):
+                proxy_hint = (
+                    "Outbound proxy is active but was also blocked."
+                    if self.proxy_configured
+                    else "Configure HTTPS_PROXY / PROXY_URL in Render Environment for 1-click scraping, or use 'Paste / Upload Page HTML' below."
+                )
                 self.blocked_reason = (
-                    f"Target host blocked server IP with HTTP {r_home.status_code} at {r_home.url}. "
-                    f"Use the 'Paste / Upload Page HTML' option below to parse HTML saved from your browser."
+                    f"Target host blocked server IP with HTTP {r_home.status_code} at {r_home.url}. {proxy_hint}"
                 )
                 self.errors.append(self.blocked_reason)
                 print(f"  [!] {self.blocked_reason}")

@@ -15,3 +15,7 @@ services:
         sync: false
       - key: IMAGEKIT_FOLDER_PREFIX
         value: /expiring_15d
+      - key: HTTPS_PROXY
+        sync: false
+      - key: PROXY_URL
+        sync: false

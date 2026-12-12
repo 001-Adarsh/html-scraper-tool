@@ -802,7 +802,7 @@ HTML_PAGE = """<!DOCTYPE html>
         const esc = v => '"' + String(v || '').replace(/"/g, '""') + '"';
         const lines = [headers.map(esc).join(',')];
         allProducts.forEach(p => lines.push(headers.map(h => esc(p[h] || '')).join(',')));
-        const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+        const blob = new Blob(['\\uFEFF' + lines.join('\\r\\n')], { type: 'text/csv;charset=utf-8;' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
         const cname = ((currentData && currentData.company_name) || 'Catalogue').replace(/[^a-zA-Z0-9_-]/g, '_');

@@ -938,7 +938,7 @@ class AuditServerHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
+        path = re.sub(r"/+", "/", parsed.path) or "/"
         query = urllib.parse.parse_qs(parsed.query)
 
         if path in ["/", "/index.html"]:
@@ -956,7 +956,7 @@ class AuditServerHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(html_to_serve.encode("utf-8"))
 
-        elif path in ["/healthz", "/api/health"]:
+        elif path in ["/health", "/healthz", "/api/health"]:
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.set_zero_cache_headers()

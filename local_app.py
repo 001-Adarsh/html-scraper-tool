@@ -18,6 +18,7 @@ import json
 import time
 import uuid
 import base64
+import threading
 import urllib.parse
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 import openpyxl
@@ -98,6 +99,7 @@ if os.path.exists(MAHAWAR_CACHE_PATH):
 # In-Memory Isolated Session Registry: Keyed strictly by session_id
 ACTIVE_SESSIONS = {}
 ACTIVE_SESSION_ID = None
+AUDIT_JOBS = {}
 
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -675,11 +677,24 @@ HTML_PAGE = """<!DOCTYPE html>
           body: JSON.stringify({ url: targetUrl, session_id: sessionId })
         });
 
-        const resData = await resp.json();
+        let resData = await resp.json();
         // Stale Response Check
         if (resData.session_id && resData.session_id !== activeSessionId) {
           console.warn('Discarding stale URL audit response:', resData.session_id);
           return;
+        }
+
+        // Poll async background job (avoids 100s Render/proxy request timeout)
+        while (resData.success && resData.status === 'processing') {
+          if (activeSessionId !== sessionId) return;
+          if (resData.stage_message) {
+            progressText.innerText = resData.stage_message;
+          }
+          await new Promise(r => setTimeout(r, 1500));
+          const pollResp = await fetch('/api/audit/status?sid=' + encodeURIComponent(sessionId) + '&t=' + Date.now(), {
+            headers: { 'Cache-Control': 'no-cache' }
+          });
+          resData = await pollResp.json();
         }
 
         if (!resData.success) {
@@ -777,7 +792,8 @@ HTML_PAGE = """<!DOCTYPE html>
 class AuditServerHandler(BaseHTTPRequestHandler):
     def _get_base_url(self):
         host = self.headers.get("Host") or "localhost:8080"
-        return f"http://{host}"
+        proto = self.headers.get("X-Forwarded-Proto") or ("https" if ".onrender.com" in host else "http")
+        return f"{proto}://{host}"
 
     def set_zero_cache_headers(self):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
@@ -815,6 +831,23 @@ class AuditServerHandler(BaseHTTPRequestHandler):
                 "version": "2.0.0",
                 "timestamp": int(time.time())
             }).encode("utf-8"))
+
+        elif path == "/api/audit/status":
+            sid = query.get("sid", [None])[0] or ""
+            job = AUDIT_JOBS.get(sid)
+            if not job:
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.set_zero_cache_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "status": "not_found", "error": "Session not found"}).encode("utf-8"))
+                return
+            status_code = 200 if job.get("status") != "error" else 500
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.set_zero_cache_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps(job).encode("utf-8"))
 
         elif path == "/api/audit/data":
             sid = query.get("sid", [None])[0] or ACTIVE_SESSION_ID
@@ -1112,69 +1145,92 @@ class AuditServerHandler(BaseHTTPRequestHandler):
                     }).encode("utf-8"))
                     return
 
-                # Dynamic Scrape via Universal Auditor & DynamicHTMLParser
-                auditor = UniversalProductGroupAuditor(target_url)
-                prods = auditor.run()
-                if getattr(auditor, "blocked_reason", None):
-                    self.send_response(403)
-                    self.send_header("Content-Type", "application/json")
-                    self.set_zero_cache_headers()
-                    self.end_headers()
-                    self.wfile.write(json.dumps({
-                        "success": False,
-                        "session_id": session_id,
-                        "error": auditor.blocked_reason
-                    }).encode("utf-8"))
-                    return
-                prods, img_summary = process_product_image_urls(prods, base_url=self._get_base_url())
-                raw_count = len(prods)
-                prods = deduplicate_export_rows(prods)
-                duplicates_removed = raw_count - len(prods)
-                company = auditor.company_name or "Catalogue"
-                distinct_groups = set(p.get("Product Group Name", "General") for p in prods) if prods else set()
-                total_groups = len(distinct_groups) or len(auditor.groups) or 1
-
-                excel_out = os.path.join(r"c:\Users\adars\Desktop", f"{re.sub(r'[^a-zA-Z0-9_-]', '_', company)}_Product_Details_Report.xlsx")
-                if not os.path.exists(r"c:\Users\adars\Desktop"):
-                    excel_out = os.path.join(CURRENT_DIR, f"{re.sub(r'[^a-zA-Z0-9_-]', '_', company)}_Product_Details_Report.xlsx")
-                self._generate_excel_file(prods, excel_out)
-
-                session_data = {
+                # Dynamic Scrape via Universal Auditor & DynamicHTMLParser (async background job for Render)
+                base_url_req = self._get_base_url()
+                AUDIT_JOBS[session_id] = {
+                    "success": True,
+                    "status": "processing",
                     "session_id": session_id,
                     "report_id": report_id,
-                    "target_url": target_url,
-                    "company_name": company,
-                    "total_groups": total_groups,
-                    "total_products": len(prods),
-                    "products": prods,
-                    "excel_path": excel_out,
-                    "image_processing_summary": img_summary,
-                    "processing_summary": {
-                        "success": True,
-                        "raw_extracted": raw_count,
-                        "duplicates_removed": duplicates_removed,
-                        "total_rows_scanned": raw_count,
-                        "blank_rows_skipped": 0,
-                        "black_filled_rows_skipped": 0,
-                        "last_row_extracted": len(prods)
-                    }
+                    "stage_message": "Fetching catalogue & extracting products...",
                 }
-                ACTIVE_SESSIONS[session_id] = session_data
-                ACTIVE_SESSION_ID = session_id
 
-                self.send_response(200)
+                def _run_async_scrape():
+                    global ACTIVE_SESSION_ID
+                    try:
+                        auditor = UniversalProductGroupAuditor(target_url)
+                        prods = auditor.run()
+                        if getattr(auditor, "blocked_reason", None):
+                            AUDIT_JOBS[session_id] = {
+                                "success": False,
+                                "status": "error",
+                                "session_id": session_id,
+                                "error": auditor.blocked_reason,
+                            }
+                            return
+
+                        AUDIT_JOBS[session_id]["stage_message"] = f"Processing images for {len(prods)} products..."
+                        prods, img_summary = process_product_image_urls(prods, base_url=base_url_req)
+                        raw_count = len(prods)
+                        prods = deduplicate_export_rows(prods)
+                        duplicates_removed = raw_count - len(prods)
+                        company = auditor.company_name or "Catalogue"
+                        distinct_groups = set(p.get("Product Group Name", "General") for p in prods) if prods else set()
+                        total_groups = len(distinct_groups) or len(auditor.groups) or 1
+
+                        excel_out = os.path.join(r"c:\Users\adars\Desktop", f"{re.sub(r'[^a-zA-Z0-9_-]', '_', company)}_Product_Details_Report.xlsx")
+                        if not os.path.exists(r"c:\Users\adars\Desktop"):
+                            excel_out = os.path.join(CURRENT_DIR, f"{re.sub(r'[^a-zA-Z0-9_-]', '_', company)}_Product_Details_Report.xlsx")
+                        self._generate_excel_file(prods, excel_out)
+
+                        session_data = {
+                            "session_id": session_id,
+                            "report_id": report_id,
+                            "target_url": target_url,
+                            "company_name": company,
+                            "total_groups": total_groups,
+                            "total_products": len(prods),
+                            "products": prods,
+                            "excel_path": excel_out,
+                            "image_processing_summary": img_summary,
+                            "processing_summary": {
+                                "success": True,
+                                "raw_extracted": raw_count,
+                                "duplicates_removed": duplicates_removed,
+                                "total_rows_scanned": raw_count,
+                                "blank_rows_skipped": 0,
+                                "black_filled_rows_skipped": 0,
+                                "last_row_extracted": len(prods)
+                            }
+                        }
+                        ACTIVE_SESSIONS[session_id] = session_data
+                        ACTIVE_SESSION_ID = session_id
+
+                        AUDIT_JOBS[session_id] = {
+                            "success": True,
+                            "status": "done",
+                            "session_id": session_id,
+                            "report_id": report_id,
+                            "data": session_data,
+                            "products": prods,
+                            "products_discovered": len(prods),
+                            "image_processing_summary": img_summary
+                        }
+                    except Exception as exc:
+                        AUDIT_JOBS[session_id] = {
+                            "success": False,
+                            "status": "error",
+                            "session_id": session_id,
+                            "error": str(exc),
+                        }
+
+                threading.Thread(target=_run_async_scrape, daemon=True).start()
+
+                self.send_response(202)
                 self.send_header("Content-Type", "application/json")
                 self.set_zero_cache_headers()
                 self.end_headers()
-                self.wfile.write(json.dumps({
-                    "success": True,
-                    "session_id": session_id,
-                    "report_id": report_id,
-                    "data": session_data,
-                    "products": prods,
-                    "products_discovered": len(prods),
-                    "image_processing_summary": img_summary
-                }).encode("utf-8"))
+                self.wfile.write(json.dumps(AUDIT_JOBS[session_id]).encode("utf-8"))
 
             except Exception as e:
                 self.send_response(500)

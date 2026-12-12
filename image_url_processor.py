@@ -318,19 +318,30 @@ def process_single_image_url(url: str, base_url: str = "http://localhost:8080") 
         res = _resize_image_bytes(img_bytes)
 
         if is_imimg or not cors_ok:
-            # Condition 1: CORS-restricted or imimg.com -> ImageKit
-            fname = _safe_filename_from_url(clean_url, res["format"])
-            ik_url = _upload_to_imagekit(
-                res["bytes"],
-                fname,
-                source_url=None if res["resized"] else clean_url,
-            )
+            accounts, _ = _load_imagekit_accounts()
+            if accounts:
+                # Condition 1: CORS-restricted or imimg.com -> ImageKit
+                fname = _safe_filename_from_url(clean_url, res["format"])
+                ik_url = _upload_to_imagekit(
+                    res["bytes"],
+                    fname,
+                    source_url=None if res["resized"] else clean_url,
+                )
+                processed_url = ik_url
+                tool_used = "bulk_image_resizer+url_to_non_cors_converter" if res["resized"] else "url_to_non_cors_converter"
+            elif res["resized"]:
+                # Fallback when ImageKit key is not configured: serve resized image from /resized/
+                processed_url = _save_resized_local(res, clean_url, base_url)
+                tool_used = "bulk_image_resizer_local_fallback"
+            else:
+                processed_url = clean_url
+                tool_used = "passthrough_no_imagekit"
             result = {
                 "original_url": clean_url,
-                "processed_url": ik_url,
+                "processed_url": processed_url,
                 "success": True,
                 "classification": "cors_restricted_or_imimg",
-                "tool_used": "bulk_image_resizer+url_to_non_cors_converter" if res["resized"] else "url_to_non_cors_converter",
+                "tool_used": tool_used,
                 "has_cors_header": cors_ok,
                 "is_imimg": is_imimg,
                 "resized": res["resized"],

@@ -66,6 +66,7 @@ class UniversalProductGroupAuditor:
         self.groups = {}
         self.products = []
         self.blocked_reason = None
+        self.errors = []
 
     def _get(self, url, timeout=15):
         try:
@@ -123,10 +124,33 @@ class UniversalProductGroupAuditor:
         try:
             r_home = self._get(base_url, timeout=15)
             final_url_lower = (r_home.url or "").lower()
-            if "/verify" in final_url_lower or "sign in | indiamart" in r_home.text[:1200].lower():
-                self.blocked_reason = f"Blocked by verification/login gate at {r_home.url}"
+            head_lower = (r_home.text or "")[:2500].lower()
+            if r_home.status_code in (401, 403, 429, 503):
+                self.blocked_reason = (
+                    f"Target host blocked server IP with HTTP {r_home.status_code} at {r_home.url}. "
+                    f"Use the 'Paste / Upload Page HTML' option below to parse HTML saved from your browser."
+                )
+                self.errors.append(self.blocked_reason)
                 print(f"  [!] {self.blocked_reason}")
                 return self.groups
+            if (
+                "/verify" in final_url_lower
+                or "sign in | indiamart" in head_lower
+                or "cf-chl" in head_lower
+                or "just a moment" in head_lower
+                or ("access denied" in head_lower and len(r_home.text or "") < 8000)
+            ):
+                self.blocked_reason = (
+                    f"Target host returned a verification/anti-bot gate at {r_home.url}. "
+                    f"Use the 'Paste / Upload Page HTML' option below to parse HTML saved from your browser."
+                )
+                self.errors.append(self.blocked_reason)
+                print(f"  [!] {self.blocked_reason}")
+                return self.groups
+            if r_home.status_code != 200:
+                msg = f"Unexpected HTTP {r_home.status_code} while fetching {base_url}"
+                self.errors.append(msg)
+                print(f"  [!] {msg}")
             if r_home.status_code == 200:
                 soup_home = BeautifulSoup(r_home.text, 'html.parser')
                 soups.append(soup_home)
@@ -177,6 +201,8 @@ class UniversalProductGroupAuditor:
                     except Exception:
                         pass
         except Exception as e:
+            err_msg = f"Failed to fetch {base_url}: {e}"
+            self.errors.append(err_msg)
             print(f"  [!] Home fetch warning: {e}")
 
         # Step B: Check "Our Products" / "Catalogue" main link (IndiaMART custom domain theme like super-welds.com)
@@ -247,7 +273,9 @@ class UniversalProductGroupAuditor:
                     time.sleep(wait_s)
                     continue
                 if r.status_code != 200:
-                    print(f"  [!] Failed to load {gurl} (HTTP {r.status_code})")
+                    err_msg = f"Failed to load group '{fallback_gname}' ({gurl}) — HTTP {r.status_code}"
+                    self.errors.append(err_msg)
+                    print(f"  [!] {err_msg}")
                     return []
                 soup = BeautifulSoup(r.text, 'html.parser')
                 break
@@ -826,6 +854,20 @@ class UniversalProductGroupAuditor:
             print(f"[*] ImageKit processing complete: {summary}")
         except Exception as e:
             print(f"[!] ImageKit processing warning: {e}")
+
+    def parse_raw_html(self, html_text: str, source_url: str = ""):
+        """Extract products directly from user-supplied HTML (bypasses server IP blocks)."""
+        from dynamic_html_parser import DynamicHTMLParser
+        parser = DynamicHTMLParser()
+        parsed_prods, summary = parser.parse_html(html_text, source_url or self.target_url or "https://www.indiamart.com/")
+        if summary.get("company_name"):
+            self.company_name = summary["company_name"]
+        if parsed_prods:
+            self.products = parsed_prods
+            for p in self.products:
+                g = p.get("Product Group Name", "General")
+                self.groups[g] = g
+        return self.products
 
     def _try_next_data_extraction(self):
         """Extract clean structured products from Next.js __NEXT_DATA__ (IndiaMART custom domains)."""

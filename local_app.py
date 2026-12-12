@@ -251,6 +251,7 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="card">
       <div class="tabs-nav">
         <button class="tab-btn active" id="tabUrl" onclick="switchIngestMode('url')">🌐 Catalogue URL Ingestion</button>
+        <button class="tab-btn" id="tabHtml" onclick="switchIngestMode('html')">📄 Paste / Upload Page HTML</button>
         <button class="tab-btn" id="tabUpload" onclick="switchIngestMode('upload')">📁 Direct Excel / CSV Upload</button>
       </div>
 
@@ -264,6 +265,23 @@ HTML_PAGE = """<!DOCTYPE html>
           </button>
         </div>
       </div>
+
+      <!-- Mode 2: Paste / Upload Page HTML (for blocked cloud IPs) -->
+      <div id="modeHtml" style="display: none;">
+        <label for="htmlSourceUrl" class="input-label">Source Page URL (optional, for relative links)</label>
+        <input type="url" id="htmlSourceUrl" class="input-text" style="width:100%; margin-bottom:10px;" placeholder="e.g. https://www.indiamart.com/mp-tools-gujarat/">
+        <label for="htmlPasteInput" class="input-label">Paste Saved Page HTML (or upload a .html file)</label>
+        <textarea id="htmlPasteInput" rows="5" style="width:100%; padding:10px; border:1px solid #CBD5E1; border-radius:8px; font-family:monospace; font-size:0.8rem; margin-bottom:10px;" placeholder="Right-click page in browser -> View Page Source (Ctrl+U) -> Copy All -> Paste here..."></textarea>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+          <input type="file" id="htmlFileInput" accept=".html,.htm" onchange="handleHtmlFileSelected(event)">
+          <button id="btnHtmlAudit" class="btn btn-sonar" onclick="startHtmlUpload()">
+            <span>⚡</span> Extract From HTML
+          </button>
+        </div>
+      </div>
+
+      <!-- Inline Error Banner (Visible for all API/HTTP/Block errors) -->
+      <div id="errorBanner" style="display:none; margin-top:12px; padding:12px 16px; border-radius:8px; background:#FEF2F2; border:1px solid #FCA5A5; color:#991B1B; font-size:0.875rem; font-weight:600;"></div>
 
       <!-- Mode 2: Excel Upload -->
       <div id="modeUpload" style="display: none;">
@@ -409,9 +427,83 @@ HTML_PAGE = """<!DOCTYPE html>
 
     function switchIngestMode(mode) {
       document.getElementById('tabUrl').className = mode === 'url' ? 'tab-btn active' : 'tab-btn';
+      document.getElementById('tabHtml').className = mode === 'html' ? 'tab-btn active' : 'tab-btn';
       document.getElementById('tabUpload').className = mode === 'upload' ? 'tab-btn active' : 'tab-btn';
       document.getElementById('modeUrl').style.display = mode === 'url' ? 'block' : 'none';
+      document.getElementById('modeHtml').style.display = mode === 'html' ? 'block' : 'none';
       document.getElementById('modeUpload').style.display = mode === 'upload' ? 'block' : 'none';
+    }
+
+    function showErrorBanner(msg) {
+      const el = document.getElementById('errorBanner');
+      if (!el) return;
+      el.innerHTML = '<strong>⚠️ Error:</strong> ' + escapeHtml(msg);
+      el.style.display = 'block';
+    }
+
+    function hideErrorBanner() {
+      const el = document.getElementById('errorBanner');
+      if (el) el.style.display = 'none';
+    }
+
+    function handleHtmlFileSelected(e) {
+      if (e.target.files && e.target.files.length > 0) {
+        const reader = new FileReader();
+        reader.onload = function(ev) {
+          document.getElementById('htmlPasteInput').value = ev.target.result || '';
+        };
+        reader.readAsText(e.target.files[0]);
+      }
+    }
+
+    async function startHtmlUpload() {
+      const htmlText = (document.getElementById('htmlPasteInput').value || '').trim();
+      const srcUrl = (document.getElementById('htmlSourceUrl').value || document.getElementById('auditUrl').value || '').trim();
+      if (!htmlText) {
+        showErrorBanner('Please paste page HTML or select a .html file first.');
+        return;
+      }
+      resetActiveSession();
+      hideErrorBanner();
+      const sessionId = activeSessionId;
+      const btn = document.getElementById('btnHtmlAudit');
+      btn.disabled = true;
+      btn.innerHTML = '<span>⏳</span> Extracting...';
+      document.getElementById('progressBox').style.display = 'block';
+      document.getElementById('progressBar').style.width = '35%';
+      document.getElementById('progressStatusText').innerText = 'Parsing pasted HTML...';
+      updateStage(1, 'done', 'HTML provided');
+      updateStage(2, 'active', 'Parsing DOM');
+
+      try {
+        const resp = await fetch('/api/audit/upload-html', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
+          body: JSON.stringify({ html_content: htmlText, source_url: srcUrl, session_id: sessionId })
+        });
+        const resData = await resp.json();
+        if (!resData.success) {
+          throw new Error(resData.error || 'Failed to parse HTML');
+        }
+        const data = resData.data;
+        updateStage(2, 'done', 'HTML Parsed');
+        updateStage(3, 'done', `${data.products.length} Extracted`);
+        updateStage(4, 'done', `${(data.processing_summary && data.processing_summary.duplicates_removed) || 0} Removed`);
+        updateStage(5, 'done', 'Clean CDN');
+        updateStage(6, 'done', 'Verified');
+        updateStage(7, 'done', 'Report Ready');
+        document.getElementById('progressBar').style.width = '100%';
+        document.getElementById('progressStatusText').innerText = 'Completed!';
+        renderData(data);
+        logMessage(`HTML extraction complete: ${data.products.length} products parsed.`);
+      } catch (e) {
+        showErrorBanner(e.message);
+        logMessage('HTML Error: ' + e.message);
+        updateStage(2, 'error', 'Failed');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<span>⚡</span> Extract From HTML';
+      }
     }
 
     function onDragOver(e) {
@@ -659,6 +751,7 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('kpiCompany').innerText = 'Analyzing...';
       document.getElementById('kpiProducts').innerText = '0';
 
+      hideErrorBanner();
       const btn = document.getElementById('btnAudit');
       btn.disabled = true;
       btn.innerHTML = '<span>⏳</span> Processing...';
@@ -741,13 +834,17 @@ HTML_PAGE = """<!DOCTYPE html>
         progressText.innerText = 'Completed!';
 
         renderData(data);
+        if (resData.warnings && resData.warnings.length > 0) {
+          showErrorBanner('Partial warnings: ' + resData.warnings.slice(0, 3).join(' | '));
+          resData.warnings.forEach(w => logMessage('Warning: ' + w));
+        }
         logMessage(`All Product Details Report ready. Download available.`);
 
       } catch (e) {
         console.error('Audit execution error:', e);
+        showErrorBanner(e.message);
         logMessage('Error: ' + e.message);
         updateStage(2, 'error', 'Failed');
-        alert('Audit Error: ' + e.message);
       } finally {
         btn.disabled = false;
         btn.innerHTML = '<span>⚡</span> Generate Product Details Report';
@@ -1223,6 +1320,22 @@ class AuditServerHandler(BaseHTTPRequestHandler):
                                 "error": auditor.blocked_reason,
                             }
                             return
+                        if not prods and getattr(auditor, "errors", None):
+                            AUDIT_JOBS[session_id] = {
+                                "success": False,
+                                "status": "error",
+                                "session_id": session_id,
+                                "error": " | ".join(auditor.errors[:3]),
+                            }
+                            return
+                        if not prods:
+                            AUDIT_JOBS[session_id] = {
+                                "success": False,
+                                "status": "error",
+                                "session_id": session_id,
+                                "error": f"No products could be extracted from {target_url}. If this site blocks cloud servers, use the 'Paste / Upload Page HTML' tab.",
+                            }
+                            return
 
                         AUDIT_JOBS[session_id]["stage_message"] = f"Processing images for {len(prods)} products..."
                         prods, img_summary = process_product_image_urls(prods, base_url=base_url_req)
@@ -1269,7 +1382,8 @@ class AuditServerHandler(BaseHTTPRequestHandler):
                             "data": session_data,
                             "products": prods,
                             "products_discovered": len(prods),
-                            "image_processing_summary": img_summary
+                            "image_processing_summary": img_summary,
+                            "warnings": getattr(auditor, "errors", []),
                         }
                     except Exception as exc:
                         AUDIT_JOBS[session_id] = {
@@ -1287,6 +1401,86 @@ class AuditServerHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps(AUDIT_JOBS[session_id]).encode("utf-8"))
 
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.set_zero_cache_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+
+        elif path == "/api/audit/upload-html":
+            content_length = int(self.headers.get("Content-Length", 0))
+            post_body = self.rfile.read(content_length)
+            try:
+                payload = json.loads(post_body.decode("utf-8"))
+                session_id = payload.get("session_id") or f"sess_{uuid.uuid4().hex[:10]}"
+                report_id = f"RPT-HTML-{int(time.time())}-{session_id[:8]}"
+                html_content = payload.get("html_content", "")
+                source_url = (payload.get("source_url") or "https://www.indiamart.com/").strip()
+
+                if not html_content.strip():
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.set_zero_cache_headers()
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"success": False, "error": "HTML content is empty."}).encode("utf-8"))
+                    return
+
+                auditor = UniversalProductGroupAuditor(source_url)
+                prods = auditor.parse_raw_html(html_content, source_url)
+                if not prods:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.set_zero_cache_headers()
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"success": False, "error": "No product listings found in the supplied HTML."}).encode("utf-8"))
+                    return
+
+                prods, img_summary = process_product_image_urls(prods, base_url=self._get_base_url())
+                raw_count = len(prods)
+                prods = deduplicate_export_rows(prods)
+                duplicates_removed = raw_count - len(prods)
+                company = auditor.company_name or "Catalogue"
+                distinct_groups = set(p.get("Product Group Name", "General") for p in prods) if prods else set()
+                total_groups = len(distinct_groups) or 1
+
+                excel_out = os.path.join(CURRENT_DIR, f"{re.sub(r'[^a-zA-Z0-9_-]', '_', company)}_Product_Details_Report.xlsx")
+                self._generate_excel_file(prods, excel_out)
+
+                session_data = {
+                    "session_id": session_id,
+                    "report_id": report_id,
+                    "target_url": source_url,
+                    "company_name": company,
+                    "total_groups": total_groups,
+                    "total_products": len(prods),
+                    "products": prods,
+                    "excel_path": excel_out,
+                    "image_processing_summary": img_summary,
+                    "processing_summary": {
+                        "success": True,
+                        "raw_extracted": raw_count,
+                        "duplicates_removed": duplicates_removed,
+                        "total_rows_scanned": raw_count,
+                        "blank_rows_skipped": 0,
+                        "black_filled_rows_skipped": 0,
+                        "last_row_extracted": len(prods),
+                    },
+                }
+                ACTIVE_SESSIONS[session_id] = session_data
+                ACTIVE_SESSION_ID = session_id
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.set_zero_cache_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True,
+                    "session_id": session_id,
+                    "report_id": report_id,
+                    "data": session_data,
+                    "products": prods,
+                }).encode("utf-8"))
             except Exception as e:
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json")

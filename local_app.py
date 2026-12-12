@@ -355,6 +355,9 @@ HTML_PAGE = """<!DOCTYPE html>
           <button id="btnDownload" class="btn btn-success" onclick="downloadExcel()">
             <span>📥</span> Download All Product Details (.xlsx)
           </button>
+          <button id="btnDownloadCsv" class="btn btn-outline" onclick="downloadCsv()">
+            <span>📄</span> Download CSV (.csv)
+          </button>
         </div>
       </div>
 
@@ -775,6 +778,36 @@ HTML_PAGE = """<!DOCTYPE html>
         XLSX.writeFile(wb, fname);
       } else {
         window.location.href = '/api/audit/download-excel?sid=' + activeSessionId;
+      }
+    }
+
+    function downloadCsv() {
+      if (activeSessionId) {
+        window.location.href = '/api/audit/download-csv?sid=' + encodeURIComponent(activeSessionId);
+        return;
+      }
+      if (allProducts.length > 0) {
+        const headers = [
+          "Product Name ( max 100 characters)",
+          "Product Image1 Url",
+          "Product Image2 Url",
+          "Product Image3 Url",
+          "Product Image4 Url",
+          "Product Description ( max 4000 characters)",
+          "Product Price ( max 10 Digits)",
+          "Product Unit type",
+          "Product Minimum Order Quantity ( max 10 Digits)",
+          "Product Group Name"
+        ];
+        const esc = v => '"' + String(v || '').replace(/"/g, '""') + '"';
+        const lines = [headers.map(esc).join(',')];
+        allProducts.forEach(p => lines.push(headers.map(h => esc(p[h] || '')).join(',')));
+        const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        const cname = ((currentData && currentData.company_name) || 'Catalogue').replace(/[^a-zA-Z0-9_-]/g, '_');
+        a.download = `${cname}_Product_Details_Report.csv`;
+        a.click();
       }
     }
 

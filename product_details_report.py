@@ -63,39 +63,95 @@ class UniversalProductGroupAuditor:
             'Accept-Language': 'en-US,en;q=0.9',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
         })
-        proxy_url = (
-            os.environ.get("PROXY_URL")
-            or os.environ.get("HTTPS_PROXY")
-            or os.environ.get("HTTP_PROXY")
-            or ""
-        ).strip()
-        if proxy_url:
-            self.session.proxies.update({"http": proxy_url, "https": proxy_url})
-        self.proxy_configured = bool(proxy_url)
+        self.proxy_pool = self._parse_proxy_pool()
+        self._proxy_idx = 0
+        if self.proxy_pool:
+            p0 = self.proxy_pool[0]
+            self.session.proxies.update({"http": p0, "https": p0})
+        self.proxy_configured = bool(self.proxy_pool)
         self.company_name = "Catalogue"
         self.groups = {}
         self.products = []
         self.blocked_reason = None
         self.errors = []
 
+    @staticmethod
+    def _parse_proxy_pool():
+        """Parse PROXY_LIST (comma/newline separated) plus PROXY_URL/HTTPS_PROXY/HTTP_PROXY."""
+        raw_entries = []
+        plist = (os.environ.get("PROXY_LIST") or "").strip()
+        if plist:
+            for part in re.split(r"[\r\n,;]+", plist):
+                part = part.strip()
+                if part:
+                    raw_entries.append(part)
+        for env_k in ("PROXY_URL", "HTTPS_PROXY", "HTTP_PROXY"):
+            val = (os.environ.get(env_k) or "").strip()
+            if val:
+                raw_entries.append(val)
+
+        pool = []
+        for entry in raw_entries:
+            if "://" in entry:
+                url = entry
+            else:
+                # Support host:port:user:pass or host:port
+                parts = entry.split(":")
+                if len(parts) == 4:
+                    host, port, user, pwd = parts
+                    url = f"http://{user}:{pwd}@{host}:{port}"
+                elif len(parts) == 2:
+                    host, port = parts
+                    url = f"http://{host}:{port}"
+                else:
+                    continue
+            if url not in pool:
+                pool.append(url)
+        return pool
+
+    def _next_proxy(self):
+        if not self.proxy_pool:
+            return None
+        p = self.proxy_pool[self._proxy_idx % len(self.proxy_pool)]
+        self._proxy_idx += 1
+        return p
+
     def _get(self, url, timeout=15):
-        try:
-            return self.session.get(url, timeout=timeout, verify=self._verify_ssl)
-        except requests.exceptions.ProxyError:
-            # If the outbound proxy tunnel fails (e.g. 502 Bad Gateway), retry direct without proxy
-            return requests.get(
-                url,
-                headers=self.session.headers,
-                timeout=timeout,
-                verify=self._verify_ssl,
-            )
-        except requests.exceptions.SSLError:
-            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-            self._verify_ssl = False
+        if not self.proxy_pool:
             try:
+                return self.session.get(url, timeout=timeout, verify=self._verify_ssl)
+            except requests.exceptions.SSLError:
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                self._verify_ssl = False
                 return self.session.get(url, timeout=timeout, verify=False)
-            except requests.exceptions.ProxyError:
-                return requests.get(url, headers=self.session.headers, timeout=timeout, verify=False)
+
+        attempts = min(len(self.proxy_pool), 5)
+        last_resp = None
+        for _ in range(attempts):
+            proxy_url = self._next_proxy()
+            proxies = {"http": proxy_url, "https": proxy_url}
+            try:
+                resp = self.session.get(url, proxies=proxies, timeout=timeout, verify=self._verify_ssl)
+                last_resp = resp
+                if resp.status_code not in (403, 429, 502, 503):
+                    return resp
+            except requests.exceptions.SSLError:
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                self._verify_ssl = False
+                try:
+                    resp = self.session.get(url, proxies=proxies, timeout=timeout, verify=False)
+                    last_resp = resp
+                    if resp.status_code not in (403, 429, 502, 503):
+                        return resp
+                except Exception:
+                    continue
+            except (requests.exceptions.ProxyError, requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError):
+                continue
+
+        if last_resp is not None:
+            return last_resp
+        # Final fallback: try direct if all proxy tunnels failed
+        return requests.get(url, headers=self.session.headers, timeout=timeout, verify=self._verify_ssl)
 
     def clean_digits(self, val, max_len=10):
         if not val:

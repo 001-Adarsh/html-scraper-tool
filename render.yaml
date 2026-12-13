@@ -19,3 +19,5 @@ services:
         sync: false
       - key: PROXY_URL
         sync: false
+      - key: PROXY_LIST
+        sync: false

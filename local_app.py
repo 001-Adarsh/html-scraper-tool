@@ -936,6 +936,23 @@ class AuditServerHandler(BaseHTTPRequestHandler):
         self.send_header("Pragma", "no-cache")
         self.send_header("Expires", "0")
 
+    def do_HEAD(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = re.sub(r"/+", "/", parsed.path) or "/"
+        if path in ["/", "/index.html"]:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.set_zero_cache_headers()
+            self.end_headers()
+        elif path in ["/health", "/healthz", "/api/health"]:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.set_zero_cache_headers()
+            self.end_headers()
+        else:
+            self.send_response(404)
+            self.end_headers()
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = re.sub(r"/+", "/", parsed.path) or "/"

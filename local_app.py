@@ -495,6 +495,10 @@ HTML_PAGE = """<!DOCTYPE html>
         document.getElementById('progressBar').style.width = '100%';
         document.getElementById('progressStatusText').innerText = 'Completed!';
         renderData(data);
+        if (resData.warnings && resData.warnings.length > 0) {
+          showErrorBanner('Partial warnings: ' + resData.warnings.slice(0, 3).join(' | '));
+          resData.warnings.forEach(w => logMessage('Warning: ' + w));
+        }
         logMessage(`HTML extraction complete: ${data.products.length} products parsed.`);
       } catch (e) {
         showErrorBanner(e.message);
@@ -1397,6 +1401,16 @@ class AuditServerHandler(BaseHTTPRequestHandler):
                         ACTIVE_SESSIONS[session_id] = session_data
                         ACTIVE_SESSION_ID = session_id
 
+                        warnings_list = list(getattr(auditor, "errors", []) or [])
+                        if img_summary.get("imagekit_errors"):
+                            warnings_list.append(
+                                f"ImageKit upload error ({img_summary['imagekit_errors'][0]}) — fell back to /resized/ local proxy."
+                            )
+                        elif img_summary.get("failed_urls", 0) > 0:
+                            warnings_list.append(
+                                f"{img_summary['failed_urls']} image URL(s) failed processing."
+                            )
+
                         AUDIT_JOBS[session_id] = {
                             "success": True,
                             "status": "done",
@@ -1406,7 +1420,7 @@ class AuditServerHandler(BaseHTTPRequestHandler):
                             "products": prods,
                             "products_discovered": len(prods),
                             "image_processing_summary": img_summary,
-                            "warnings": getattr(auditor, "errors", []),
+                            "warnings": warnings_list,
                         }
                     except Exception as exc:
                         AUDIT_JOBS[session_id] = {
@@ -1497,12 +1511,18 @@ class AuditServerHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "application/json")
                 self.set_zero_cache_headers()
                 self.end_headers()
+                warnings_list = []
+                if img_summary.get("imagekit_errors"):
+                    warnings_list.append(
+                        f"ImageKit upload error ({img_summary['imagekit_errors'][0]}) — fell back to /resized/ local proxy."
+                    )
                 self.wfile.write(json.dumps({
                     "success": True,
                     "session_id": session_id,
                     "report_id": report_id,
                     "data": session_data,
                     "products": prods,
+                    "warnings": warnings_list,
                 }).encode("utf-8"))
             except Exception as e:
                 self.send_response(500)

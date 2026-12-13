@@ -320,16 +320,22 @@ def process_single_image_url(url: str, base_url: str = "http://localhost:8080") 
 
         if is_imimg or not cors_ok:
             accounts, _ = _load_imagekit_accounts()
+            ik_err = ""
             if accounts:
-                # Condition 1: CORS-restricted or imimg.com -> ImageKit
-                fname = _safe_filename_from_url(clean_url, res["format"])
-                ik_url = _upload_to_imagekit(
-                    res["bytes"],
-                    fname,
-                    source_url=None if res["resized"] else clean_url,
-                )
-                processed_url = ik_url
-                tool_used = "bulk_image_resizer+url_to_non_cors_converter" if res["resized"] else "url_to_non_cors_converter"
+                # Condition 1: CORS-restricted or imimg.com -> ImageKit (with /resized/ fallback if auth fails)
+                try:
+                    fname = _safe_filename_from_url(clean_url, res["format"])
+                    ik_url = _upload_to_imagekit(
+                        res["bytes"],
+                        fname,
+                        source_url=None if res["resized"] else clean_url,
+                    )
+                    processed_url = ik_url
+                    tool_used = "bulk_image_resizer+url_to_non_cors_converter" if res["resized"] else "url_to_non_cors_converter"
+                except Exception as exc:
+                    ik_err = str(exc)
+                    processed_url = _save_resized_local(res, clean_url, base_url)
+                    tool_used = "bulk_image_resizer+cors_proxy_ik_fallback" if res["resized"] else "cors_proxy_ik_fallback"
             else:
                 # Fallback when ImageKit key is not configured: serve resized/non-CORS image from /resized/
                 processed_url = _save_resized_local(res, clean_url, base_url)
@@ -347,6 +353,7 @@ def process_single_image_url(url: str, base_url: str = "http://localhost:8080") 
                 "orig_dimensions": res["orig_dimensions"],
                 "new_dimensions": res["new_dimensions"],
                 "quality": res["quality"],
+                "imagekit_error": ik_err,
             }
             _URL_RESULT_CACHE[cache_key] = result
             return result
@@ -430,11 +437,17 @@ def process_product_image_urls(products: list, base_url: str = "http://localhost
                 p[col] = info["processed_url"]
 
     details = [results_by_url[u] for u in unique_urls]
+    ik_errors = []
+    for d in details:
+        err_str = d.get("imagekit_error") or ""
+        if err_str and err_str not in ik_errors:
+            ik_errors.append(err_str)
     summary = {
         "total_unique_urls": len(unique_urls),
         "cors_or_imimg_converted": sum(1 for d in details if d.get("success") and d.get("classification") == "cors_restricted_or_imimg"),
         "direct_resized": sum(1 for d in details if d.get("success") and d.get("classification") == "direct_resizable"),
         "failed_urls": sum(1 for d in details if not d.get("success")),
+        "imagekit_errors": ik_errors,
         "details": details,
     }
     return updated, summary

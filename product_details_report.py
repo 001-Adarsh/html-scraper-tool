@@ -125,24 +125,38 @@ class UniversalProductGroupAuditor:
                 self._verify_ssl = False
                 return self.session.get(url, timeout=timeout, verify=False)
 
-        attempts = min(len(self.proxy_pool), 5)
+        attempts = len(self.proxy_pool)
         last_resp = None
         for _ in range(attempts):
             proxy_url = self._next_proxy()
             proxies = {"http": proxy_url, "https": proxy_url}
             try:
-                resp = self.session.get(url, proxies=proxies, timeout=timeout, verify=self._verify_ssl)
+                resp = requests.get(
+                    url,
+                    headers=self.session.headers,
+                    proxies=proxies,
+                    timeout=timeout,
+                    verify=self._verify_ssl,
+                )
                 last_resp = resp
                 if resp.status_code not in (403, 429, 502, 503):
                     return resp
+                self.session.cookies.clear()
             except requests.exceptions.SSLError:
                 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
                 self._verify_ssl = False
                 try:
-                    resp = self.session.get(url, proxies=proxies, timeout=timeout, verify=False)
+                    resp = requests.get(
+                        url,
+                        headers=self.session.headers,
+                        proxies=proxies,
+                        timeout=timeout,
+                        verify=False,
+                    )
                     last_resp = resp
                     if resp.status_code not in (403, 429, 502, 503):
                         return resp
+                    self.session.cookies.clear()
                 except Exception:
                     continue
             except (requests.exceptions.ProxyError, requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError):

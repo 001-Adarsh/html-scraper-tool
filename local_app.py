@@ -579,17 +579,22 @@ HTML_PAGE = """<!DOCTYPE html>
         return;
       }
 
-      // 2. Otherwise load existing active session if available
-      try {
-        const resp = await fetch('/api/audit/data?t=' + Date.now());
-        const data = await resp.json();
-        if (data && data.products && data.products.length > 0) {
-          activeSessionId = data.session_id || activeSessionId;
-          document.getElementById('sessionTag').innerText = 'Session: ' + activeSessionId.substring(0, 14);
-          renderData(data);
+      // 2. Only load an existing session if ?sid= is explicitly provided; otherwise start fresh
+      const sidFromQuery = urlParams.get('sid');
+      if (sidFromQuery) {
+        try {
+          const resp = await fetch('/api/audit/data?sid=' + encodeURIComponent(sidFromQuery) + '&t=' + Date.now());
+          const data = await resp.json();
+          if (data && data.products && data.products.length > 0) {
+            activeSessionId = data.session_id || activeSessionId;
+            document.getElementById('sessionTag').innerText = 'Session: ' + activeSessionId.substring(0, 14);
+            renderData(data);
+          }
+        } catch (e) {
+          console.error('Initial load failed:', e);
         }
-      } catch (e) {
-        console.error('Initial load failed:', e);
+      } else {
+        document.getElementById('sessionTag').innerText = 'Session: ' + activeSessionId.substring(0, 14);
       }
     }
 
@@ -1013,8 +1018,8 @@ class AuditServerHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(job).encode("utf-8"))
 
         elif path == "/api/audit/data":
-            sid = query.get("sid", [None])[0] or ACTIVE_SESSION_ID
-            sess = ACTIVE_SESSIONS.get(sid) or ACTIVE_SESSIONS.get(ACTIVE_SESSION_ID, {})
+            sid = query.get("sid", [None])[0]
+            sess = ACTIVE_SESSIONS.get(sid, {}) if sid else {}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.set_zero_cache_headers()

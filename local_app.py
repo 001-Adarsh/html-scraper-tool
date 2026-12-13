@@ -418,7 +418,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
   <script>
     function generateSessionId() {
-      return 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
+      return 'sess_' + Math.random().toString(36).substring(2, 8) + '_' + Date.now();
     }
 
     let allProducts = [];
@@ -542,7 +542,7 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('kpiCompany').innerText = '—';
       document.getElementById('kpiGroups').innerText = '0';
       document.getElementById('kpiProducts').innerText = '0';
-      document.getElementById('sessionTag').innerText = 'Session: ' + activeSessionId.substring(0, 14);
+      document.getElementById('sessionTag').innerText = 'Session: ' + activeSessionId.substring(0, 18);
       document.getElementById('anomalyBanner').style.display = 'none';
       for (let i = 1; i <= 7; i++) updateStage(i, 'pending', 'Ready');
       logMessage('Workspace and active session reset.');
@@ -587,14 +587,14 @@ HTML_PAGE = """<!DOCTYPE html>
           const data = await resp.json();
           if (data && data.products && data.products.length > 0) {
             activeSessionId = data.session_id || activeSessionId;
-            document.getElementById('sessionTag').innerText = 'Session: ' + activeSessionId.substring(0, 14);
+            document.getElementById('sessionTag').innerText = 'Session: ' + activeSessionId.substring(0, 18);
             renderData(data);
           }
         } catch (e) {
           console.error('Initial load failed:', e);
         }
       } else {
-        document.getElementById('sessionTag').innerText = 'Session: ' + activeSessionId.substring(0, 14);
+        document.getElementById('sessionTag').innerText = 'Session: ' + activeSessionId.substring(0, 18);
       }
     }
 

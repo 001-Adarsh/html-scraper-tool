@@ -81,10 +81,21 @@ class UniversalProductGroupAuditor:
     def _get(self, url, timeout=15):
         try:
             return self.session.get(url, timeout=timeout, verify=self._verify_ssl)
+        except requests.exceptions.ProxyError:
+            # If the outbound proxy tunnel fails (e.g. 502 Bad Gateway), retry direct without proxy
+            return requests.get(
+                url,
+                headers=self.session.headers,
+                timeout=timeout,
+                verify=self._verify_ssl,
+            )
         except requests.exceptions.SSLError:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
             self._verify_ssl = False
-            return self.session.get(url, timeout=timeout, verify=False)
+            try:
+                return self.session.get(url, timeout=timeout, verify=False)
+            except requests.exceptions.ProxyError:
+                return requests.get(url, headers=self.session.headers, timeout=timeout, verify=False)
 
     def clean_digits(self, val, max_len=10):
         if not val:
@@ -169,7 +180,7 @@ class UniversalProductGroupAuditor:
             cand = urljoin(base_url, suffix)
             if cand not in candidate_urls:
                 candidate_urls.append(cand)
-        if not self.target_url.lower().endswith((".html", ".htm")):
+        if parsed_target.path.strip("/") and not self.target_url.lower().endswith((".html", ".htm")):
             html_cand = self.target_url.rstrip("/") + ".html"
             if html_cand not in candidate_urls:
                 candidate_urls.append(html_cand)

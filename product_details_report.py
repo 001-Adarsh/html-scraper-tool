@@ -109,6 +109,26 @@ class UniversalProductGroupAuditor:
             return False
         return url.startswith('http')
 
+    @staticmethod
+    def _is_blocked_response(resp):
+        if resp is None:
+            return True, "No response"
+        if resp.status_code in (401, 403, 429, 503):
+            return True, f"HTTP {resp.status_code}"
+        final_url_lower = (resp.url or "").lower()
+        head_lower = (resp.text or "")[:2500].lower()
+        if (
+            "/verify" in final_url_lower
+            or "sign in | indiamart" in head_lower
+            or "cf-chl" in head_lower
+            or "just a moment" in head_lower
+            or ("access denied" in head_lower and len(resp.text or "") < 8000)
+        ):
+            return True, "Verification/anti-bot gate"
+        if resp.status_code != 200:
+            return True, f"HTTP {resp.status_code}"
+        return False, ""
+
     def discover_groups(self):
         print(f"[*] Discovering product groups for: {self.target_url}")
         parsed_target = urlparse(self.target_url)
@@ -128,42 +148,49 @@ class UniversalProductGroupAuditor:
             print(f"  [+] Target is a single group URL: '{gname}'")
             return self.groups
 
-        # Step A: Fetch Homepage
+        # Step A: Fetch Homepage (with automatic fallback to /products.html, /our-products.html, /products-and-services.html, and .html)
         soups = []
+        candidate_urls = [base_url]
+        for suffix in ("products.html", "our-products.html", "products-and-services.html", "all-products.html"):
+            cand = urljoin(base_url, suffix)
+            if cand not in candidate_urls:
+                candidate_urls.append(cand)
+        if not self.target_url.lower().endswith((".html", ".htm")):
+            html_cand = self.target_url.rstrip("/") + ".html"
+            if html_cand not in candidate_urls:
+                candidate_urls.append(html_cand)
+
+        r_home = None
+        last_block_reason = ""
+        for cand_url in candidate_urls:
+            try:
+                resp = self._get(cand_url, timeout=15)
+                blocked, reason_tag = self._is_blocked_response(resp)
+                if not blocked:
+                    r_home = resp
+                    if cand_url != base_url:
+                        print(f"  [+] Fallback URL succeeded: {cand_url}")
+                    break
+                last_block_reason = f"{reason_tag} at {resp.url}"
+                print(f"  [!] Candidate {cand_url} failed ({reason_tag}), trying next fallback...")
+            except Exception as e:
+                last_block_reason = str(e)
+                print(f"  [!] Candidate {cand_url} exception: {e}")
+
+        if r_home is None:
+            proxy_hint = (
+                "Outbound proxy is active but was also blocked."
+                if self.proxy_configured
+                else "Configure HTTPS_PROXY / PROXY_URL in Render Environment for 1-click scraping, or use 'Paste / Upload Page HTML' below."
+            )
+            self.blocked_reason = (
+                f"Target host blocked all directory URLs ({last_block_reason}). {proxy_hint}"
+            )
+            self.errors.append(self.blocked_reason)
+            print(f"  [!] {self.blocked_reason}")
+            return self.groups
+
         try:
-            r_home = self._get(base_url, timeout=15)
-            final_url_lower = (r_home.url or "").lower()
-            head_lower = (r_home.text or "")[:2500].lower()
-            if r_home.status_code in (401, 403, 429, 503):
-                proxy_hint = (
-                    "Outbound proxy is active but was also blocked."
-                    if self.proxy_configured
-                    else "Configure HTTPS_PROXY / PROXY_URL in Render Environment for 1-click scraping, or use 'Paste / Upload Page HTML' below."
-                )
-                self.blocked_reason = (
-                    f"Target host blocked server IP with HTTP {r_home.status_code} at {r_home.url}. {proxy_hint}"
-                )
-                self.errors.append(self.blocked_reason)
-                print(f"  [!] {self.blocked_reason}")
-                return self.groups
-            if (
-                "/verify" in final_url_lower
-                or "sign in | indiamart" in head_lower
-                or "cf-chl" in head_lower
-                or "just a moment" in head_lower
-                or ("access denied" in head_lower and len(r_home.text or "") < 8000)
-            ):
-                self.blocked_reason = (
-                    f"Target host returned a verification/anti-bot gate at {r_home.url}. "
-                    f"Use the 'Paste / Upload Page HTML' option below to parse HTML saved from your browser."
-                )
-                self.errors.append(self.blocked_reason)
-                print(f"  [!] {self.blocked_reason}")
-                return self.groups
-            if r_home.status_code != 200:
-                msg = f"Unexpected HTTP {r_home.status_code} while fetching {base_url}"
-                self.errors.append(msg)
-                print(f"  [!] {msg}")
             if r_home.status_code == 200:
                 soup_home = BeautifulSoup(r_home.text, 'html.parser')
                 soups.append(soup_home)

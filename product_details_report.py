@@ -141,16 +141,29 @@ class UniversalProductGroupAuditor:
         else:
             base_url = self.target_url if self.target_url.endswith('/') else self.target_url + '/'
 
-        # If user directly passed a single group URL
-        if self.target_url.endswith('.html') and not any(k in self.target_url for k in ['products', 'solutions', 'profile']):
+        # If user passed a .html URL, check if it actually contains product cards (single group page)
+        # or if it is a catalogue directory page (e.g. loader-electric-rickshaw.html) linking to group pages.
+        is_single_group_candidate = (
+            self.target_url.endswith('.html')
+            and not any(k in self.target_url.lower() for k in ['products', 'solutions', 'profile'])
+        )
+        if is_single_group_candidate:
             gname = self.target_url.split('/')[-1].replace('.html', '').replace('-', ' ').title()
-            self.groups[self.target_url] = gname
-            print(f"  [+] Target is a single group URL: '{gname}'")
-            return self.groups
+            try:
+                probe_prods = self.parse_group_page(self.target_url, gname)
+                if probe_prods:
+                    self.groups[self.target_url] = gname
+                    print(f"  [+] Target is a single group URL: '{gname}' ({len(probe_prods)} products)")
+                    return self.groups
+                print(f"  [*] '{self.target_url}' has 0 direct product cards; treating as catalogue directory...")
+            except Exception as e:
+                print(f"  [!] Single-group probe warning: {e}")
 
-        # Step A: Fetch Homepage (with automatic fallback to /products.html, /our-products.html, /products-and-services.html, and .html)
+        # Step A: Fetch Target / Homepage (with automatic fallback to /products.html, /our-products.html, /products-and-services.html, and .html)
         soups = []
-        candidate_urls = [base_url]
+        candidate_urls = [self.target_url] if self.target_url.lower().endswith((".html", ".htm")) else []
+        if base_url not in candidate_urls:
+            candidate_urls.append(base_url)
         for suffix in ("products.html", "our-products.html", "products-and-services.html", "all-products.html"):
             cand = urljoin(base_url, suffix)
             if cand not in candidate_urls:

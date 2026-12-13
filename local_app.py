@@ -795,17 +795,41 @@ HTML_PAGE = """<!DOCTYPE html>
           return;
         }
 
-        // Poll async background job (avoids 100s Render/proxy request timeout)
+        // Poll async background job (avoids 100s Render/proxy request timeout) & stream live logs
+        let lastLogIdx = 0;
         while (resData.success && resData.status === 'processing') {
           if (activeSessionId !== sessionId) return;
           if (resData.stage_message) {
             progressText.innerText = resData.stage_message;
           }
-          await new Promise(r => setTimeout(r, 1500));
+          if (typeof resData.progress_pct === 'number') {
+            progressBar.style.width = Math.min(95, Math.max(20, resData.progress_pct)) + '%';
+          }
+          if (typeof resData.live_groups === 'number' && resData.live_groups > 0) {
+            document.getElementById('kpiGroups').innerText = resData.live_groups;
+          }
+          if (typeof resData.live_products === 'number' && resData.live_products > 0) {
+            document.getElementById('kpiProducts').innerText = resData.live_products;
+            updateStage(2, 'done', 'Connected');
+            updateStage(3, 'active', `${resData.live_products} extracted...`);
+          }
+          if (Array.isArray(resData.logs)) {
+            while (lastLogIdx < resData.logs.length) {
+              logMessage(resData.logs[lastLogIdx]);
+              lastLogIdx++;
+            }
+          }
+          await new Promise(r => setTimeout(r, 1200));
           const pollResp = await fetch('/api/audit/status?sid=' + encodeURIComponent(sessionId) + '&t=' + Date.now(), {
             headers: { 'Cache-Control': 'no-cache' }
           });
           resData = await pollResp.json();
+        }
+        if (Array.isArray(resData.logs)) {
+          while (lastLogIdx < resData.logs.length) {
+            logMessage(resData.logs[lastLogIdx]);
+            lastLogIdx++;
+          }
         }
 
         if (!resData.success) {
@@ -1336,13 +1360,29 @@ class AuditServerHandler(BaseHTTPRequestHandler):
                     "status": "processing",
                     "session_id": session_id,
                     "report_id": report_id,
-                    "stage_message": "Fetching catalogue & extracting products...",
+                    "stage_message": "Discovering product groups & fetching catalogue...",
+                    "progress_pct": 20,
+                    "live_groups": 0,
+                    "live_products": 0,
+                    "logs": ["Connecting to target & discovering product groups..."],
                 }
 
                 def _run_async_scrape():
                     global ACTIVE_SESSION_ID
                     try:
-                        auditor = UniversalProductGroupAuditor(target_url)
+                        def _on_scrape_progress(msg, idx, total_g, total_p):
+                            job = AUDIT_JOBS.get(session_id)
+                            if not job:
+                                return
+                            job["stage_message"] = f"Fetching groups ({idx}/{total_g}) — {total_p} products extracted..."
+                            job["progress_pct"] = 20 + int((idx / max(1, total_g)) * 45)
+                            job["live_groups"] = total_g
+                            job["live_products"] = total_p
+                            logs = job.setdefault("logs", [])
+                            if len(logs) < 120:
+                                logs.append(msg)
+
+                        auditor = UniversalProductGroupAuditor(target_url, progress_cb=_on_scrape_progress)
                         prods = auditor.run()
                         if getattr(auditor, "blocked_reason", None):
                             AUDIT_JOBS[session_id] = {
@@ -1369,8 +1409,21 @@ class AuditServerHandler(BaseHTTPRequestHandler):
                             }
                             return
 
-                        AUDIT_JOBS[session_id]["stage_message"] = f"Processing images for {len(prods)} products..."
-                        prods, img_summary = process_product_image_urls(prods, base_url=base_url_req)
+                        job = AUDIT_JOBS[session_id]
+                        job["stage_message"] = f"Processing & resizing images for {len(prods)} products..."
+                        job["progress_pct"] = 68
+                        job.setdefault("logs", []).append(f"Extracted {len(prods)} raw products; starting image processing...")
+
+                        def _on_img_progress(done_cnt, total_cnt):
+                            j = AUDIT_JOBS.get(session_id)
+                            if not j:
+                                return
+                            j["stage_message"] = f"Processing images: {done_cnt}/{total_cnt}..."
+                            j["progress_pct"] = 68 + int((done_cnt / max(1, total_cnt)) * 25)
+                            if done_cnt == total_cnt or done_cnt % 40 == 0:
+                                j.setdefault("logs", []).append(f"Processed {done_cnt}/{total_cnt} unique images.")
+
+                        prods, img_summary = process_product_image_urls(prods, base_url=base_url_req, progress_cb=_on_img_progress)
                         raw_count = len(prods)
                         prods = deduplicate_export_rows(prods)
                         duplicates_removed = raw_count - len(prods)

@@ -49,12 +49,13 @@ def deduplicate_export_rows(products):
 
 
 class UniversalProductGroupAuditor:
-    def __init__(self, target_url, output_path=None, process_images=False):
+    def __init__(self, target_url, output_path=None, process_images=False, progress_cb=None):
         self.target_url = target_url.strip()
         if self.target_url and not self.target_url.startswith(('http://', 'https://')):
             self.target_url = 'https://' + self.target_url
         self.output_path = output_path
         self.process_images = process_images
+        self.progress_cb = progress_cb
         self._verify_ssl = True
         self.session = requests.Session()
         self.session.headers.update({
@@ -1166,10 +1167,17 @@ class UniversalProductGroupAuditor:
             return []
 
         all_products = []
+        total_g = len(self.groups)
         for idx, (gurl, gname) in enumerate(self.groups.items(), 1):
             g_prods = self.parse_group_page(gurl, gname)
-            print(f"[{idx}/{len(self.groups)}] {gname}: {len(g_prods)} products extracted")
+            msg = f"[{idx}/{total_g}] {gname}: {len(g_prods)} products extracted"
+            print(msg)
             all_products.extend(g_prods)
+            if self.progress_cb:
+                try:
+                    self.progress_cb(msg, idx, total_g, len(all_products))
+                except Exception:
+                    pass
             time.sleep(0.7 if 'indiamart.com' in self.target_url.lower() else 0.1)
 
         self.products = all_products

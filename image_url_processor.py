@@ -355,6 +355,8 @@ def process_single_image_url(url: str, base_url: str = "http://localhost:8080") 
                 "quality": res["quality"],
                 "imagekit_error": ik_err,
             }
+            if len(_URL_RESULT_CACHE) > 500:
+                _URL_RESULT_CACHE.clear()
             _URL_RESULT_CACHE[cache_key] = result
             return result
 
@@ -386,7 +388,7 @@ def process_single_image_url(url: str, base_url: str = "http://localhost:8080") 
         }
 
 
-def process_product_image_urls(products: list, base_url: str = "http://localhost:8080") -> tuple:
+def process_product_image_urls(products: list, base_url: str = "http://localhost:8080", progress_cb=None) -> tuple:
     """
     Process all source image URLs in Columns B, C, D, E across `products`.
     Returns (updated_products, image_processing_summary).
@@ -422,6 +424,11 @@ def process_product_image_urls(products: list, base_url: str = "http://localhost
                         "error": str(exc),
                     }
                 done_count += 1
+                if progress_cb and (done_count % 10 == 0 or done_count == len(unique_urls)):
+                    try:
+                        progress_cb(done_count, len(unique_urls))
+                    except Exception:
+                        pass
                 if done_count % 25 == 0:
                     gc.collect()
         gc.collect()

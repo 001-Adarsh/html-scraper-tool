@@ -958,16 +958,41 @@ HTML_PAGE = """<!DOCTYPE html>
 </html>
 """
 
+ALLOWED_CORS_ORIGINS = {
+    "https://html-scraper-60b8e.web.app",
+    "https://html-scraper-60b8e.firebaseapp.com",
+    "https://html-scraper-tool.onrender.com",
+    "https://html-scraper-tool.js.org",
+    "https://htmlscrapertool.is-a.dev",
+    "http://localhost:8080",
+    "http://localhost:5000",
+}
+
+
 class AuditServerHandler(BaseHTTPRequestHandler):
     def _get_base_url(self):
         host = self.headers.get("Host") or "localhost:8080"
         proto = self.headers.get("X-Forwarded-Proto") or ("https" if ".onrender.com" in host else "http")
         return f"{proto}://{host}"
 
+    def set_cors_headers(self):
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin in ALLOWED_CORS_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Cache-Control")
+
     def set_zero_cache_headers(self):
+        self.set_cors_headers()
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
         self.send_header("Pragma", "no-cache")
         self.send_header("Expires", "0")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.set_cors_headers()
+        self.end_headers()
 
     def do_HEAD(self):
         parsed = urllib.parse.urlparse(self.path)
